@@ -3,20 +3,105 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>LuxStay — hotel detail</title>
+  <title>LuxStay — hotel detail (CMS)</title>
   <style>
-    body { font: 16px/1.6 system-ui, sans-serif; margin: 0; padding: 1.5rem; }
-    .auth { padding: .75rem; border-radius: 6px; background: #fef2f2; color: #991b1b; }
-    .auth[data-state="ok"] { background: #f0fdf4; color: #166534; }
+    :root { --ink:#18181b; --muted:#71717a; --line:#e4e4e7; }
+    * { box-sizing: border-box; }
+    body { font: 15px/1.55 system-ui,-apple-system,sans-serif; color: var(--ink);
+           margin: 0; padding: 1.25rem; }
+    h1 { font-size: 1.25rem; margin: 0 0 .15rem; }
+    .sub { color: var(--muted); margin: 0 0 1.25rem; }
+    .card { border: 1px solid var(--line); border-radius: 10px; padding: .9rem 1rem;
+            margin-bottom: .75rem; }
+    .card h2 { font-size: .95rem; margin: 0 0 .2rem; }
+    .price { font-weight: 650; }
+    .locked { color: var(--muted); font-style: italic; }
+    .banner { padding: .7rem .9rem; border-radius: 8px; font-weight: 550;
+              background: #fef2f2; color: #991b1b; margin-bottom: 1rem; }
+    .banner[data-state="member"] { background: #f0fdf4; color: #166534; }
+    #timeline { margin-top: 1.5rem; border-top: 1px solid var(--line); padding-top: .9rem; }
+    #timeline h3 { font-size: .8rem; text-transform: uppercase; letter-spacing: .06em;
+                   color: var(--muted); margin: 0 0 .5rem; }
+    #log { font: 12px/1.7 ui-monospace, Menlo, monospace; margin: 0; padding: 0;
+           list-style: none; }
+    #log li { border-bottom: 1px dotted var(--line); padding: .15rem 0; }
+    .t { color: var(--muted); display: inline-block; min-width: 4.5em; }
+    .host { color: #1d4ed8; }
+    .err  { color: #b91c1c; }
   </style>
 </head>
 <body>
-  <h1>Hotel detail</h1>
-  <!-- Slice 1 replaces this page with the real bridge client:
-       - posts bridge.hello, then auth.request
-       - renders personalised content once the session arrives
-       - posts room.selected with { roomId, rateId } only — never a price -->
-  <p class="auth" id="auth" data-state="anon">Not authenticated — no session from the host app.</p>
-  <p><small>Placeholder. Bridge client lands in slice 1.</small></p>
+  <h1>The Wheatbaker</h1>
+  <p class="sub">Ikoyi, Lagos</p>
+
+  <div class="banner" id="banner">Anonymous — public rates only</div>
+
+  <div class="card">
+    <h2>Deluxe King</h2>
+    <p class="price">Best Available Rate — $240 / night</p>
+  </div>
+
+  <div class="card">
+    <h2>Deluxe King</h2>
+    <p class="price" id="memberRate">Member Rate — <span class="locked">sign in to view</span></p>
+  </div>
+
+  <div id="timeline">
+    <h3>Bridge timeline</h3>
+    <ul id="log"></ul>
+  </div>
+
+<script>
+// ---------------------------------------------------------------------------
+// SLICE 1, STEP 1 — the DELIBERATELY NAIVE version.
+//
+// The host app pushes the session with runJavaScript() from onPageFinished.
+// This page reads the session at script-execution time, which happens FIRST.
+// Run it and watch the timeline: the page renders anonymous and fires its
+// personalised request before the token exists. That race is the whole point.
+//
+// Replaced in step 4 by the page-initiated handshake (DECISIONS.md §4).
+// ---------------------------------------------------------------------------
+
+const t0 = performance.now();
+const logEl = document.getElementById('log');
+
+function log(msg, cls) {
+  const at = Math.round(performance.now() - t0);
+  const li = document.createElement('li');
+  li.innerHTML = '<span class="t">+' + at + 'ms</span>' +
+                 '<span class="' + (cls || '') + '">' + msg + '</span>';
+  logEl.appendChild(li);
+}
+
+// The host will call this. It is the only thing the naive version exposes.
+window.__luxstaySetSession = function (token) {
+  window.__luxstaySession = token;
+  log('[host] session injected: ' + token.slice(0, 12) + '…', 'host');
+  log('…but the page rendered ' + Math.round(performance.now() - t0) +
+      'ms ago and already made its request.', 'err');
+};
+
+log('[page] scripts running. session = ' +
+    (window.__luxstaySession ? 'present' : 'null'));
+
+// Personalised content depends on the session — and this is where a real CMS
+// page would call its own backend. Static host, so the 401 is simulated; the
+// *timing* is not.
+(function fetchMemberRates() {
+  const token = window.__luxstaySession;
+  log('[page] GET /api/rates  Authorization: ' + (token ? 'Bearer …' : 'none'));
+  if (!token) {
+    log('[page] → 401 Unauthorized. Member rate stays hidden.', 'err');
+    document.getElementById('banner').textContent = 'Anonymous — public rates only';
+  } else {
+    document.getElementById('banner').dataset.state = 'member';
+    document.getElementById('banner').textContent = 'Signed in — member rates unlocked';
+    document.getElementById('memberRate').innerHTML = 'Member Rate — <b>$204 / night</b>';
+  }
+})();
+
+log('[page] render complete.');
+</script>
 </body>
 </html>

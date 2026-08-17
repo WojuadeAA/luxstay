@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 
+import 'features/detail/presentation/hotel_detail_webview_screen.dart';
+
 void main() => runApp(const LuxStayApp());
 
 class LuxStayApp extends StatelessWidget {
@@ -25,9 +27,15 @@ class HomeScreen extends StatelessWidget {
     return Scaffold(
       appBar: AppBar(title: const Text('LuxStay')),
       body: Center(
-        child: const FilledButton(
-          onPressed: null, // wired to the CMS WebView in slice 1
-          child: Text('View hotel details'),
+        child: Builder(
+          builder: (context) => FilledButton(
+            onPressed: () => Navigator.of(context).push(
+              MaterialPageRoute<void>(
+                builder: (_) => const HotelDetailWebViewScreen(),
+              ),
+            ),
+            child: const Text('View hotel details'),
+          ),
         ),
       ),
     );

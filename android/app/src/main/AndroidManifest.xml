@@ -1,4 +1,10 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- The WebView loads the CMS origin over HTTPS. Flutter only adds this to the
+         debug/profile manifests, so release builds need it declared here.
+         Note: no android:usesCleartextTraffic — the CMS is HTTPS-only by design
+         (see DECISIONS.md §3). -->
+    <uses-permission android:name="android.permission.INTERNET" />
+
     <application
         android:label="luxstay"
         android:name="${applicationName}"
