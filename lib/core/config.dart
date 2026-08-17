@@ -4,9 +4,9 @@
 /// origin is what makes the token/trust story in DECISIONS.md §3 and §6 genuine
 /// rather than theatre.
 ///
-/// TODO(afeez): confirm this matches the repo you created.
-const String kCmsBaseUrl = 'https://wojuade.github.io/luxstay';
+/// Repo: https://github.com/WojuadeAA/luxstay (Pages hostnames are lowercased).
+const String kCmsBaseUrl = 'https://wojuadeaa.github.io/luxstay';
 
 /// Hosts the WebView is allowed to navigate to. Anything else is handed to the
 /// external browser — see DECISIONS.md §6.
-const Set<String> kAllowedWebViewHosts = {'wojuade.github.io'};
+const Set<String> kAllowedWebViewHosts = {'wojuadeaa.github.io'};
