@@ -1,272 +1,322 @@
 # Decision log
 
-The interview artifact. Each entry: **what was decided**, **what else was on the table**,
-**why this one**, and — filled in as I build — **what actually broke**.
+This is a build journal, not a spec. Each section tells the same small story: here was the
+fork in the road, here is the path I took, here is what I gave up to take it — and, as the
+build goes on, here is what it cost me that I didn't see coming.
 
-The last section is the valuable one. Anyone can list alternatives; only someone who
-built it can say what went wrong.
+That last part is the only part that's hard to fake. Anyone can list alternatives from a
+blog post. Only someone who actually built the thing can tell you what went wrong at 11pm.
 
 ---
 
 ## 0. What this project is optimising for
 
-**Decision.** Prepare for a technical screening ~1–2 weeks out, on a **12-hour budget**.
+There is a technical screening one to two weeks out and roughly twelve hours to prepare for
+it. That constraint decides everything below.
 
-**Alternatives.** (a) Talk-only prep for the recruiter screen. (c) A polished 3–4 week
-portfolio repo per the original PRD.
+I could have spent those hours talking — rehearsing answers for the recruiter screen without
+writing code. Or I could have built the polished three-to-four-week portfolio repo the
+original PRD describes, and arrived with a third of it finished. Neither survives contact
+with what a screening actually measures.
 
-**Why.** A screening tests whether I can *explain* hybrid architecture, booking domain,
-and payment failure paths — not whether my hotel cards are pretty. So the PRD's milestone
-order is inverted: build the parts I currently cannot claim (WebView bridge, CRS/ARI,
-idempotent booking), skip the parts that are cheap to add later (search UI, galleries,
-loyalty, demo GIF).
+A screening asks whether I can *explain* hybrid architecture, the booking domain, and the
+places payments fail. It does not ask whether my hotel cards are pretty. So I inverted the
+PRD's milestone order and built the things I currently cannot claim from experience — the
+WebView bridge, the CRS availability grid, idempotent booking — and left the things that
+are cheap to bolt on afterwards.
 
-**Cut from the 12 hours, deliberately:** search UI, results list, image galleries, AI
-search, loyalty, CI, README polish, demo video. All post-screening work.
+Deliberately outside the twelve hours: search UI, results list, image galleries, AI search,
+loyalty, CI, README polish, the demo video. All of it is post-screening work, and saying so
+plainly is better than pretending I ran out of time.
 
 ---
 
 ## 1. Walking skeleton, hard parts first
 
-**Decision.** One app, grown outward from a deliberately ugly first slice that goes
-straight through the riskiest thing (the JS↔Dart bridge). No search, no theming, one route.
+The tempting shape for a project like this is three throwaway spikes — one for the WebView,
+one for the domain, one for persistence. Fast, and each one works. The problem is that
+nothing ever meets anything else, so no integration pain ever happens, and there's nothing
+to screen-share at the end. The PRD's own front-to-back order has the opposite failure: it
+spends the first days on routing and hotel cards, and the risky part arrives last.
 
-**Alternatives.** Three throwaway spikes (fast, but no integration pain and nothing to
-screen-share); the PRD's front-to-back order (spends the first days on routing and cards).
+So instead: one app, grown outward from a deliberately ugly first slice that runs straight
+through the single riskiest thing in the project — the JS↔Dart bridge. No search, no
+theming, one route.
 
-**Why.** Interview answers need to be stories, and stories need friction. A spike that
-works in 40 minutes teaches nothing worth saying.
+The reason is almost entirely about the interview. Good answers are stories, and stories
+need friction. A spike that works in forty minutes teaches you nothing you'd want to say
+out loud.
 
 ---
 
 ## 2. `webview_flutter`, alone
 
-**Decision.** First-party `webview_flutter` only. Not `flutter_inappwebview`, and
-definitely not both (the original PRD listed both — two native view implementations and
-two bridge APIs in one app is a smell).
+The original PRD listed both `webview_flutter` and `flutter_inappwebview`. Two native view
+implementations and two bridge APIs inside one app is a smell, so the first thing to decide
+was which one — and the answer is the first-party `webview_flutter`, on its own.
 
-**Alternatives.** `flutter_inappwebview` — much larger surface, does everything, common in
-production booking apps precisely because 3DS redirect flows want request interception.
+`flutter_inappwebview` is the more capable package by a wide margin. It shows up constantly
+in production booking apps, and for a good reason: 3DS redirect flows want request-level
+interception, and that is exactly what it's good at. Choosing against it is choosing a
+smaller surface on purpose.
 
-**Why.** The small API forces me to learn the platform concepts rather than memorise a
-plugin's convenience methods. And `NavigationDelegate.onNavigationRequest` covers the one
-interception I actually need (the 3DS return URL).
+The small surface is the point. It forces me to learn the platform concepts underneath
+rather than memorise a plugin's convenience methods, and `NavigationDelegate.onNavigationRequest`
+already covers the one piece of interception I genuinely need — catching the 3DS return URL.
 
-**Switch criteria — the part worth saying out loud.** I'd move to `flutter_inappwebview`
-the moment I need: document-start script injection (`WKUserScript` at `documentStart` /
-`addDocumentStartJavaScript` — not exposed by `webview_flutter`'s public API), request-level
-interception, custom URL schemes, or cookie sync with a native HTTP client.
+The part worth saying out loud in a room is when I'd switch. The moment I need
+document-start script injection (`WKUserScript` at `documentStart`, or
+`addDocumentStartJavaScript` — neither exposed by `webview_flutter`'s public API),
+request-level interception, custom URL schemes, or cookie sync with a native HTTP client,
+I move to `flutter_inappwebview` and don't argue about it.
 
 ---
 
 ## 3. GitHub Pages as the CMS/CRS origin
 
-**Decision.** Static site in `docs/`, served over HTTPS by GitHub Pages: the CMS hotel-detail
-page, the ARI fixtures, and (slice 4) the fake 3DS challenge page. One Cloudflare Worker
-later, only for the Claude API proxy.
+The WebView has to load *something*, and the something turns out to matter more than it
+looks. My first instinct was `loadHtmlString`, until I remembered the origin ends up
+`about:blank` with genuinely bizarre security semantics. `loadFlutterAsset` is worse in a
+subtler way: it serves from `file://`, so the page can't `fetch`, which makes the entire
+token-injection story theatre. A local `shelf` or `dart_frog` server is honest but drags a
+"let me start my backend" moment into a live screen-share. A real Dart backend on Cloud Run
+is a different project.
 
-**Alternatives.** `loadHtmlString` (origin is `about:blank`, bizarre security semantics);
-`loadFlutterAsset` (`file://`, can't `fetch`, makes token injection theatre); a local
-`shelf`/`dart_frog` server; a full Dart backend on Cloud Run.
+What killed the local-server option outright was Android. Cleartext HTTP is blocked by
+default from API 28, so a `http://localhost` WebView needs a `network_security_config.xml`
+exception — an hour of platform configuration spent making an *unrealistic* setup work.
 
-**Why.** Android blocks cleartext HTTP by default (API 28+), so a `http://localhost` WebView
-needs a `network_security_config.xml` exception — an hour of platform config to make an
-*unrealistic* setup work. A real HTTPS origin sidesteps that and makes the security story
-genuine. It also removes a "let me start my backend" moment from a live screen-share, and
-deploy-on-push is a free CI/CD beat.
+So: a static site in `docs/`, served over HTTPS by GitHub Pages. It hosts the CMS
+hotel-detail page, the ARI fixtures, and later the fake 3DS challenge page for slice 4. One
+Cloudflare Worker joins it eventually, but only as a proxy for the Claude API. A real HTTPS
+origin makes the security story genuine instead of staged, removes the backend-startup beat
+from a demo, and gives me deploy-on-push as a free CI/CD talking point.
 
-**Consequence accepted.** Static JSON can't compute availability from a date range, so the
-ARI evaluation lives in Dart inside `CrsRepository` — which is where the tests want it anyway.
+The cost is real and I accepted it knowingly: static JSON cannot compute availability across
+a date range. So ARI evaluation lives in Dart, inside `CrsRepository` — which, conveniently,
+is exactly where the tests wanted it anyway.
 
 ---
 
-## 4. Token injection: page-initiated handshake
+## 4. Token injection: a page-initiated handshake
 
-**Decision.** The page asks for its session (`auth.request`) when it is ready; Dart replies
-over the bridge.
+Every option here is a race except one.
 
-**Alternatives.** `runJavaScript` after `onPageFinished` (races the page's own scripts —
-flash of unauthenticated content, 401 on the page's first fetch, breaks on in-page nav);
-token in a query param or fragment (lands in history, logs, `document.referrer` — never);
-header on `loadRequest` (applies only to the initial main-frame request); cookie injection
-via `WebViewCookieManager` (realistic, but `SameSite`/`Secure`/`HttpOnly` is its own swamp).
+`runJavaScript` after `onPageFinished` races the page's own scripts, and loses in ways that
+are visible to users: a flash of unauthenticated content, a 401 on the page's first fetch,
+and a clean break the moment the page navigates in-place. Putting the token in a query param
+or a fragment lands it in history, in logs, and in `document.referrer` — that one isn't a
+trade-off, it's just wrong. A header on `loadRequest` applies only to the initial main-frame
+request and nothing after it. Cookie injection through `WebViewCookieManager` is the most
+realistic of the alternatives, but `SameSite`, `Secure` and `HttpOnly` interactions are a
+swamp I don't want to wade into for a twelve-hour build.
 
-**Why.** The handshake inverts the timing dependency — there is no "did Dart inject in
-time" question, because the page controls when it asks. It also gives token *refresh* a
-natural home: the page 401s, re-asks, gets a fresh session.
+So the page asks. When it's ready, it sends `auth.request`, and Dart answers over the bridge.
 
-**What broke.** _(fill in after building the naive version first — that's the point)_
+That inversion is the whole trick: there is no longer a question of whether Dart injected in
+time, because the page decides when it's time. Token *refresh* gets a natural home too — the
+page takes a 401, asks again, and gets a fresh session without any special machinery.
+
+**What broke.** _(To be filled in after building the naive version first — that's the point.)_
 
 ---
 
 ## 5. Bridge protocol
 
-**Decision.** One JS channel, discriminated by type. Envelope:
-`{ "v": 1, "id": "…", "type": "room.selected", "payload": { … } }`.
-A JS-side `Map<id, resolve>` gives async request/response over a one-way pipe.
-A `bridge.hello` exchange negotiates supported versions. **Unknown types are logged and
-ignored, never thrown.** Dart side parses into sealed `freezed` classes at the boundary.
+One JS channel, with messages discriminated by a `type` field, wrapped in an envelope:
 
-**Alternatives.** One channel per message type — every new type then needs a native
-registration, which means an app release.
+```json
+{ "v": 1, "id": "…", "type": "room.selected", "payload": { … } }
+```
 
-**Why — the defining constraint of hybrid architecture.** The CMS page and the native app
-ship on completely different clocks. Web deploys hourly; the app goes through review and
-then sits on users' phones for months. **At any moment an old app is talking to a new page.**
-So the protocol has to be versioned and both sides have to degrade gracefully.
+A `Map<id, resolve>` on the JS side turns that one-way pipe into async request/response. A
+`bridge.hello` exchange negotiates which versions each side understands. Unknown types are
+logged and ignored — never thrown. On the Dart side, everything is parsed into sealed
+`freezed` classes right at the boundary.
 
----
+The obvious alternative is a channel per message type, which is tidier until you notice that
+every new message type then requires a native registration, and a native registration means
+an app release.
 
-## 6. Trust boundary: IDs in, prices re-derived natively
-
-**Decision.** `room.selected` carries `{ roomId, rateId }` and **never** `price`, `currency`,
-or `total`. Dart re-prices from `CrsRepository` before anything enters the cart. There is no
-`payment.charge()` message — the web may *propose*, native *decides*. Navigation is
-host-allowlisted; everything else opens externally. The injected token is short-lived and
-scoped to CMS reads, kept out of `localStorage` and off `window`.
-
-**Why.** `JavaScriptMessage` gives you **only the string** — no origin, no frame identity.
-You cannot tell your CMS page from a third-party analytics script, an embedded iframe, or an
-XSS payload in a hotel description. Every script in that WebView speaks with the full
-authority of the bridge. (Lineage: Android's `addJavascriptInterface` was a reflection RCE
-until API 17 — CVE-2012-6636. `@JavascriptInterface` exists because of it.)
-
-So the trust model can't be per-message authentication. It has to be structural: shrink who
-can talk, and shrink what talking can achieve. If the page lies or is stale, the worst
-outcome is a detectable mismatch — not a $2,000 suite booked for $1.
+Which is the defining constraint of hybrid architecture, and the reason this section exists
+at all: the CMS page and the native app ship on completely different clocks. The web deploys
+hourly. The app goes through review and then sits on people's phones for months. At any given
+moment, an old app is talking to a new page. The protocol has to be versioned, and both sides
+have to degrade gracefully, because there is no moment when everyone is on the same version.
 
 ---
 
-## 7. Domain: availability is a property of a *night*, not a *stay*
+## 6. The trust boundary: IDs in, prices re-derived natively
 
-**Decision.** The CRS grid — **room type × rate plan × date**.
+Here is the fact that shapes this entire section: `JavaScriptMessage` gives you **only the
+string**. No origin. No frame identity. You cannot distinguish your own CMS page from a
+third-party analytics script, from an embedded iframe, or from an XSS payload sitting in a
+hotel description someone typed into a CMS field. Every script inside that WebView speaks
+with the full authority of the bridge.
 
-- **Availability** — sellable on this date, gated by `stopSell`, `CTA` (closed to arrival),
-  `CTD` (closed to departure), `minLOS` / `maxLOS`.
-- **Rates** — amount per room type + **rate plan** per date. Rate plans are pricing products:
-  BAR, non-refundable/advance-purchase, member, corporate — same room, different terms.
-- **Inventory** — physical rooms of that type remaining that night.
+There's history behind that, too. Android's `addJavascriptInterface` was a reflection-based
+RCE until API 17 — CVE-2012-6636. The `@JavascriptInterface` annotation exists because of it.
 
-A stay is therefore an *evaluation*, not a lookup: every night must pass independently,
-arrival must not be CTA, departure must not be CTD, length must sit inside
-`[minLOS, maxLOS]`, and the total is the **sum of nightly rates** (which is why hotel prices
-are never a clean multiple).
+If you can't authenticate individual messages, the trust model has to be structural instead:
+shrink who is able to talk, and shrink what talking can achieve.
 
-**Alternatives.** Hotel → room → price. A shopping cart wearing a hotel costume.
+So `room.selected` carries `{ roomId, rateId }` and never `price`, `currency`, or `total`.
+Dart re-prices from `CrsRepository` before anything reaches the cart. There is no
+`payment.charge()` message at all — the web may *propose*, native *decides*. Navigation is
+allowlisted by host, and anything else opens in the external browser. The injected token is
+short-lived, scoped to CMS reads, and kept out of `localStorage` and off `window`.
 
-**Why.** It's the single seam the whole app books against, it's the best test subject in the
-project (pure, deterministic, dense with edge cases), and it makes "swapping my mock for a
-real SynXis integration is a one-seam change" a true statement.
-
-**Scoped out.** Occupancy-based pricing — price is flat per room; occupancy only gates
-capacity via `maxOccupancy`.
+The result is that a lying or stale page produces a detectable mismatch — not a $2,000 suite
+booked for $1.
 
 ---
 
-## 8. Booking: hold-then-pay, with a persisted state machine
+## 7. Availability is a property of a *night*, not a *stay*
 
-**Decision.**
+The intuitive model is hotel → room → price. It's also a shopping cart wearing a hotel
+costume, and it falls apart the first time someone asks why a three-night stay isn't three
+times the nightly rate.
+
+The real structure is the CRS grid: **room type × rate plan × date**, with three distinct
+things living on it.
+
+**Availability** is whether the room is sellable on that specific date, gated by `stopSell`,
+`CTA` (closed to arrival), `CTD` (closed to departure), and the `minLOS` / `maxLOS` bounds.
+**Rates** are an amount per room type *and* rate plan, per date — rate plans being pricing
+products, so BAR, non-refundable/advance-purchase, member and corporate are the same room
+sold on different terms. **Inventory** is the count of physical rooms of that type left that
+night.
+
+Once it's laid out that way, a stay stops being a lookup and becomes an evaluation. Every
+night has to pass on its own. Arrival must not land on a CTA date, departure must not land
+on a CTD date, the length has to sit inside `[minLOS, maxLOS]`, and the total is the sum of
+the nightly rates — which is precisely why hotel prices are never a clean multiple of
+anything.
+
+I picked this as the domain centrepiece because it's the one seam the whole app books
+against, because it's the best test subject in the project (pure, deterministic, thick with
+edge cases), and because it makes "swapping my mock for a real SynXis integration is a
+one-seam change" a statement I can defend.
+
+Scoped out: occupancy-based pricing. Price is flat per room here; occupancy only gates
+capacity through `maxOccupancy`.
+
+---
+
+## 8. Booking: hold-then-pay, on a persisted state machine
+
+The simpler design is pay-then-book, and it's catastrophic in a specific way. If the last
+room goes between the charge and the reservation, you are holding someone's money with
+nothing to sell them.
+
+So inventory is reserved first, on a time-boxed hold; then payment is authorised; then the
+booking is confirmed. The machine looks like this:
 
 ```
 IDLE → QUOTED → HOLD_PLACED → AUTH_PENDING → SCA_REQUIRED → SCA_RETURNED
      → CONFIRMED | FAILED | EXPIRED | UNKNOWN(recoverable)
 ```
 
-Reserve inventory on a time-boxed hold, *then* authorise payment, then confirm.
+Every state there corresponds to something real in the world, which is what turns the
+interesting failures from catastrophes into things you can model: a hold expires by itself,
+an authorisation can be voided.
 
-**Alternatives.** Pay-then-book — simpler, and catastrophic when the last room goes between
-charge and create: you're holding money with nothing to sell.
+Idempotency is where this design usually goes quietly wrong, so it's worth being precise.
+The key is minted **once, when the user commits**, and persisted **before any network call**,
+in the same transaction as the in-flight record. The classic bug is generating it inside the
+retry helper — every retry then carries a fresh key, and idempotency does nothing at all
+except feel safe while double-booking somebody's honeymoon.
 
-**Why.** Every state corresponds to something real, and the interesting failures become
-modellable rather than catastrophic: a hold expires on its own, an authorisation can be
-voided.
+The state that justifies the entire mechanism is **"request sent, no response"**: a timeout,
+a backgrounded app, a killed process. You cannot resolve that by guessing. The only way out
+is to replay the same key at launch and let the server hand back the original outcome — which
+is why the machine is persisted, and why app launch has a reconciliation step before anything
+else happens.
 
-**Idempotency — where this usually goes quietly wrong.** The key is minted **once, when the
-user commits**, and persisted **before any network call**, in the same transaction as the
-in-flight record. The classic bug is generating it inside the retry helper, so every retry
-carries a fresh key and idempotency does nothing except feel safe while double-booking
-someone's honeymoon.
-
-The state that justifies the whole mechanism is **"request sent, no response"** — timeout,
-backgrounded app, killed process. You cannot resolve that by guessing. Only by replaying the
-same key at launch and letting the server hand back the original outcome. Which is why the
-machine is persisted and why app launch has a reconciliation step.
-
-`SCA_REQUIRED → SCA_RETURNED` is the transition that forces this: the user can sit inside
-their bank's page for four minutes while Android reaps the process.
+`SCA_REQUIRED → SCA_RETURNED` is the transition that forces the issue. A user can sit inside
+their bank's page for four minutes while Android quietly reaps the process behind them.
 
 ---
 
-## 9. Bloc for presentation — the booking machine is *not* a Bloc
+## 9. Bloc for presentation — but the booking machine is not a Bloc
 
-**Decision.** `flutter_bloc` for UI state. But `BookingCoordinator` is a plain Dart service
-registered in `get_it`, owning transitions and durable persistence. `BookingBloc` is a thin
-adapter over it.
+`flutter_bloc` handles UI state, which is what it's for. The booking machine deliberately
+sits outside it: `BookingCoordinator` is a plain Dart service registered in `get_it`, owning
+transitions and durable persistence, and `BookingBloc` is a thin adapter over it.
 
-**Why.** A Bloc is a presentation-layer construct: scoped to a subtree, dies with the route,
-answers "what should the screen show." The booking machine must survive process death, be
-reconciled at launch *before any UI exists*, be versioned and migratable, and be testable
-with no Flutter binding at all. None of that is presentation.
+A Bloc is a presentation-layer construct. It's scoped to a subtree, it dies with the route,
+and it answers the question "what should this screen show right now." The booking machine has
+to survive process death, be reconciled at launch *before any UI exists at all*, be versioned
+and migratable, and be testable without a Flutter binding anywhere in sight. None of that is
+presentation.
 
-**Corollary.** No `hydrated_bloc` for booking state. It's automatic, schemaless and
-forgiving — excellent for search filters and recent searches, exactly wrong for money.
+Which also rules out `hydrated_bloc` for booking state. It's automatic, schemaless and
+forgiving — exactly right for search filters and recent searches, and exactly wrong for money.
 
 ---
 
 ## 10. Drift, not Hive or Isar
 
-**Decision.** Drift for bookings, in-flight records, idempotency keys, cached quotes.
-`flutter_secure_storage` for the session token (Keychain/Keystore — not the DB, not
-SharedPreferences). `hydrated_bloc`/SharedPreferences for lossy UI preferences.
-**Nowhere, ever:** PAN or CVV. The mock gateway returns a token and a `last4`; that's the
-PCI line and I should be able to say why.
+Bookings, in-flight records, idempotency keys and cached quotes go in Drift. The session token
+goes in `flutter_secure_storage`, backed by Keychain and Keystore — not the database, and
+certainly not SharedPreferences. Lossy UI preferences can live in `hydrated_bloc` or
+SharedPreferences where losing them costs nothing. PAN and CVV go nowhere, ever: the mock
+gateway hands back a token and a `last4`, and that boundary is the PCI line — I should be able
+to explain why it sits there.
 
-**Alternatives.** Hive (no real schema versioning, `typeId` collisions, original package
-dormant); Isar (was excellent, maintenance unsettled, would mean picking between forks).
+The alternatives both had disqualifying problems rather than merely worse ergonomics. Hive has
+no real schema versioning, invites `typeId` collisions, and its original package is dormant.
+Isar was genuinely excellent, but its maintenance situation is unsettled enough that picking
+it now means picking between forks.
 
-**Why.** Section 9 argues booking state needs versioned persistence with a migration path.
-Drift is the only one of the three that lets me **demonstrate** that — a test that migrates
-v1→v2 and asserts the data survived. Most portfolio projects have never considered migrations.
+The deciding argument comes straight from §9: if booking state needs versioned persistence
+with a migration path, then Drift is the only one of the three that lets me *demonstrate*
+that — a test that migrates v1→v2 and asserts the data survived. Most portfolio projects have
+never so much as considered migrations.
 
-**Timebox.** 45 minutes. If codegen fights back, fall back to a versioned JSON journal with
-the same concepts (explicit schema version, migration function, atomic write) and note the
-swap here.
+This one is timeboxed to 45 minutes. If codegen fights back, the fallback is a versioned JSON
+journal carrying the same three concepts — explicit schema version, migration function, atomic
+write — and a note here recording the swap.
 
 ---
 
 ## 11. The LLM is confined to filter extraction
 
-**Decision.** `String → SearchFilters`, nothing more. The model never sees inventory, never
-produces a price, never ranks or names a property. Forced structured output via tool-use with
-a strict schema — then validated in Dart anyway (unknown amenities dropped, `maxNightlyRate`
-clamped, unparseable dates rejected). Same rule as the bridge: **untrusted input crossing a
-boundary.** Parsed filters render as editable chips so the user can see and correct the parse.
-The deterministic filter UI always works without it.
+The model does exactly one thing: `String → SearchFilters`. It never sees inventory, never
+produces a price, never ranks a property and never names one. Output is forced through
+tool-use with a strict schema, and then validated in Dart anyway — unknown amenities dropped,
+`maxNightlyRate` clamped, unparseable dates rejected. It's the same rule as the bridge:
+untrusted input crossing a boundary, treated as such. The parsed filters render as editable
+chips so the user can see the parse and correct it, and the deterministic filter UI works
+perfectly well when the model is unavailable.
 
-**Why.** Nothing about correctness depends on the model, which is precisely why it's safe to
-ship into a high-traffic booking app. AI as an accelerator over a working product, never a
-dependency.
+Nothing about correctness depends on it, which is precisely what makes it safe to ship into a
+high-traffic booking app. AI as an accelerator on top of a working product, never as a
+dependency underneath one.
 
-**Testing it.** A golden set of ~15 phrases → expected filters, run in CI against **recorded**
-responses (deterministic, free), plus a manually-triggered live eval reporting pass rate.
+Testing it is a golden set of about fifteen phrases mapped to expected filters, run in CI
+against **recorded** responses so it stays deterministic and free, plus a manually-triggered
+live eval that reports a pass rate.
 
-**Gotcha.** "Next weekend" is unanswerable without today's date and a timezone — both go in
-the prompt context.
+One gotcha worth naming: "next weekend" is unanswerable without today's date and a timezone.
+Both go into the prompt context.
 
 ---
 
-## 12. Testing: the bridge logic is pure Dart; the WebView is a thin adapter
+## 12. Testing: the bridge logic is pure Dart, the WebView is a thin adapter
 
-**Decision.** A `BridgeTransport` interface — `send(String)` out, `Stream<String>` in.
-`webview_flutter` gets a ~30-line implementation. Everything interesting — envelope parsing,
+The naive plan is to integration-test the funnel end to end. It collapses almost immediately,
+because you cannot reliably drive *web page content* from `integration_test` — Flutter's
+finders don't see inside the platform view. What you get instead is `sleep()` calls and
+screenshots on an emulator, flaking in CI.
+
+So the seam moves. A `BridgeTransport` interface — `send(String)` out, `Stream<String>` in —
+gets a roughly thirty-line `webview_flutter` implementation, and everything actually
+interesting sits behind it as ordinary Dart driven by a `FakeTransport`: envelope parsing,
 version negotiation, the correlation map, unknown-type rejection, IDs-only validation, the
-auth handshake — sits behind it as ordinary Dart, driven by a `FakeTransport`.
+auth handshake.
 
-**Why.** You cannot reliably drive *web page content* from `integration_test`; Flutter's
-finders don't see inside the platform view. The naive "integration test the funnel end to
-end" answer collapses into `sleep()` and screenshots on an emulator, flakily, in CI.
-
-**The pyramid, by named crown jewels rather than a coverage target:**
+Rather than chase a coverage percentage, the pyramid is described by its crown jewels:
 
 | Test | What it proves |
 |---|---|
@@ -278,10 +328,10 @@ end" answer collapses into `sleep()` and screenshots on an emulator, flakily, in
 | Widget | Price-changed interstitial; AI filter chips |
 | One `integration_test` | Funnel wires together, WebView step stubbed via `FakeTransport` |
 
-**Deliberately not done: broad golden tests.** They render differently across platforms and
-CI font stacks and would eat a day of a 12-hour budget. Choosing not to golden-test is a
-judgment call; framing it as one is stronger than a flaky suite.
+Broad golden tests are deliberately absent. They render differently across platforms and CI
+font stacks, and they would eat a day out of a twelve-hour budget. Choosing not to golden-test
+is a judgment call, and framing it as one is a stronger position than shipping a flaky suite.
 
-**CI consequence.** `analyze` + `test` + coverage on every push (fast, free). The
-`integration_test` emulator job runs nightly/manual, off the critical path — PR loop stays
-under two minutes.
+That shapes CI too: `analyze`, `test` and coverage run on every push, which is fast and free.
+The `integration_test` emulator job runs nightly or on demand, off the critical path, so the
+PR loop stays under two minutes.

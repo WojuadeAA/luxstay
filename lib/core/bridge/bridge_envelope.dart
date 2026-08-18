@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 /// The wire format between the CMS page and the app.
 ///
 /// ```json
@@ -35,11 +37,44 @@ class BridgeEnvelope {
   /// all correctly typed). Lenient about what it carries (a missing [payload]
   /// is an empty map).
   static BridgeEnvelope? tryParse(String raw) {
-    throw UnimplementedError('slice 1 step 3 — implement me');
+
+  Object?  jsonEnvelope;
+  try{
+    jsonEnvelope = jsonDecode(raw) ;
+  }on FormatException {
+    return null;
   }
 
+  if(jsonEnvelope is! Map<String, Object?>) return null;
+
+
+  final v = jsonEnvelope['v'];
+  final id = jsonEnvelope['id'];
+  final type = jsonEnvelope['type'];
+  final payload = jsonEnvelope['payload']?? <String, Object?>{};
+
+  if(v is! int ) return null;
+  if(id is! String) return null;
+  if(type is! String || type.isEmpty) return null;
+  
+  if(payload is! Map<String, Object?>) return null;
+  
+  
+   return  BridgeEnvelope(
+            v:  v,
+            id: id,
+            type: type,
+            payload: payload,
+          );
+  }
+  
   String toJson() {
-    throw UnimplementedError('slice 1 step 3 — implement me');
+    return jsonEncode({
+      'v': v,
+      'id': id,
+      'type': type,
+      'payload': payload,
+    });
   }
 
   @override

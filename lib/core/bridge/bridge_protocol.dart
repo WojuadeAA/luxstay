@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'bridge_envelope.dart';
 import 'bridge_transport.dart';
@@ -7,9 +8,7 @@ import 'bridge_transport.dart';
 /// as the reply payload, correlated by the original message id. Return `null`
 /// for "nothing to say" — the protocol still replies with an empty payload,
 /// because a promise left pending in the page is a hang.
-typedef BridgeHandler = FutureOr<Map<String, Object?>?> Function(
-  BridgeEnvelope message,
-);
+typedef BridgeHandler = FutureOr<Map<String, Object?>?> Function(BridgeEnvelope message);
 
 /// The JS↔Dart protocol. Pure Dart — it never touches a WebView, only a
 /// [BridgeTransport]. DECISIONS.md §5, §6, §12.
@@ -55,30 +54,129 @@ typedef BridgeHandler = FutureOr<Map<String, Object?>?> Function(
 /// exchange in slice 1 is page-initiated (the page asks, we answer), so the
 /// pending-promise map lives in JS. Add the Dart side when something needs it.
 class BridgeProtocol {
-  BridgeProtocol({
-    required BridgeTransport transport,
-    this.supportedVersions = const {1},
-    // ignore: prefer_initializing_formals — named params can't be private
-  }) : _transport = transport {
-    throw UnimplementedError('slice 1 step 3 — implement me');
+  BridgeProtocol({required this._transport, this.supportedVersions = const {1}}) {
+    _sub = _transport.messages.listen(_onRaw);
   }
 
   static const String helloType = 'bridge.hello';
   static const String replyType = 'bridge.reply';
   static const String errorType = 'bridge.error';
 
-  // ignore: unused_field
   final BridgeTransport _transport;
   final Set<int> supportedVersions;
 
+  final Map<String, BridgeHandler> _handlers = {};
+
+  /// Held so [dispose] can cancel it. Nullable rather than `late final`: a
+  /// protocol constructed and immediately disposed must not throw.
+  StreamSubscription<String>? _sub;
+
+  int? _negotiatedVersion;
+
   /// Highest version both sides support, once `bridge.hello` has been
   /// exchanged. Null before the handshake, or if there was no overlap.
-  int? get negotiatedVersion => throw UnimplementedError();
+  int? get negotiatedVersion => _negotiatedVersion;
 
   /// Register a handler for an inbound message [type].
-  void on(String type, BridgeHandler handler) =>
-      throw UnimplementedError('slice 1 step 3 — implement me');
+  void on(String type, BridgeHandler handler) {
+    if (errorType == type) {
+      throw ArgumentError.value(type, 'type', 'reserved by the protocol');
+    } else {
+      _handlers[type] = handler;
+    }
+  }
 
-  Future<void> dispose() async =>
-      throw UnimplementedError('slice 1 step 3 — implement me');
+  // ---------------------------------------------------------------------------
+  // Dispatch — yours. The branches below are in the order they must run; the
+  // numbering matches the contract in this class's doc comment.
+  // ---------------------------------------------------------------------------
+
+  /// Every raw string from the page lands here. This is the trust boundary: it
+  /// must never throw, and must never let [_sub] die.
+  Future<void> _onRaw(String raw) async {
+    // 1. Unparseable → no id, so no one to reply to. Drop it and stay alive.
+    //    (Worked example: this is the entire branch.)
+    final message = BridgeEnvelope.tryParse(raw);
+    if (message == null) return;
+
+    // 2. bridge.hello → negotiate. Exempt from the version check, so it has to
+    //    be handled *before* branch 3.
+    //    Read `message.payload['versions']`, keep only the ints, intersect with
+    //    [supportedVersions].
+    //      overlap non-empty → set _negotiatedVersion to the highest, then
+    //                          await _reply(message, {'version': n})
+    //      empty/missing/malformed → await _versionUnsupported(message), and
+    //                          leave _negotiatedVersion null
+    if (message.type == helloType) {
+      final versions = message.payload['versions'];
+      if (versions is! Iterable) {
+        await _versionUnsupported(message);
+        return;
+      }
+      final supported = versions.whereType<int>().toSet().intersection(supportedVersions);
+      if (supported.isEmpty) {
+        await _versionUnsupported(message);
+        return;
+      }
+
+      _negotiatedVersion = supported.reduce(math.max);
+      await _reply(message, {'version': _negotiatedVersion});
+      return;
+    }
+
+    // 3. Any other type on a version we don't speak → refuse before the handler
+    //    runs. The old-app/new-page case.
+    if (!supportedVersions.contains(message.v)) {
+      return _versionUnsupported(message);
+    }
+
+    // 5. Unregistered type → degrade, don't crash.
+    //    (Worked example: note it replies with an error rather than throwing.)
+    final handler = _handlers[message.type];
+    if (handler == null) {
+      await _error(message, {'code': 'unsupported_type', 'type': message.type});
+      return;
+    }
+
+    // 4 + 6. Run the handler.
+    //    - a null result still replies, with {} — a pending promise is a hang
+    //    - anything it throws becomes {'code': 'handler_failed'}
+    //    Nothing escapes this method.
+    final Map<String, Object?>? result;
+    try {
+      result = await handler(message);
+    } catch (e) {
+      await _replyHandlerFailed(message);
+      return;
+    }
+    await _reply(message, result ?? {});
+  }
+
+  // ---------------------------------------------------------------------------
+  // Sending — plumbing. Every reply is correlated by the inbound id.
+  // ---------------------------------------------------------------------------
+
+  Future<void> _reply(BridgeEnvelope message, Map<String, Object?> payload) => _send(replyType, message.id, payload);
+
+  Future<void> _error(BridgeEnvelope message, Map<String, Object?> payload) => _send(errorType, message.id, payload);
+
+  /// The one error both version paths send. Tells the page what we *do* speak,
+  /// so it can decide whether to downgrade or hide the feature.
+  Future<void> _versionUnsupported(BridgeEnvelope message) =>
+      _error(message, {'code': 'version_unsupported', 'supported': supportedVersions.toList()});
+
+  Future<void> _replyHandlerFailed(BridgeEnvelope message) => _error(message, {'code': 'handler_failed'});
+
+  Future<void> _send(String type, String id, Map<String, Object?> payload) =>
+      _transport.send(BridgeEnvelope(v: _outgoingVersion, id: id, type: type, payload: payload).toJson());
+
+  /// The negotiated version once agreed; before that, the best we can offer.
+  int get _outgoingVersion => _negotiatedVersion ?? supportedVersions.reduce((a, b) => a > b ? a : b);
+
+  /// Cancels the subscription. Does **not** dispose the transport — this object
+  /// did not create it, so it does not own it.
+  Future<void> dispose() async {
+    await _sub?.cancel();
+    _sub = null;
+  }
 }

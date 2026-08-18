@@ -3,7 +3,7 @@
 /// **Identifiers only. Never money.** The page may propose; native decides.
 /// Dart takes these two ids back to the CRS and re-prices before anything
 /// enters the cart, so a tampered, stale, or compromised page can at worst
-/// cause a detectable mismatch — not a $2,000 suite booked for $1.
+/// cause a detectable mismatch, not a $2,000 suite booked for $1.
 ///
 /// The bridge cannot authenticate individual messages: `JavaScriptMessage`
 /// carries a `String` and nothing else, with no origin and no frame identity.
@@ -23,7 +23,16 @@ class RoomSelection {
   /// key in the payload — `price`, `currency`, `total`, anything a future CMS
   /// developer decides to add — is ignored by construction.
   static RoomSelection? tryFrom(Map<String, Object?> payload) {
-    throw UnimplementedError('slice 1 step 3 — implement me');
+    final roomId = payload['roomId'];
+    final rateId = payload['rateId'];
+   
+
+    if (roomId is! String || roomId.isEmpty) return null;
+    if (rateId is! String || rateId.isEmpty) return null;
+    return RoomSelection(
+      roomId: roomId,
+      rateId: rateId,
+    );
   }
 
   @override
