@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
-import 'features/detail/presentation/hotel_detail_webview_screen.dart';
+import 'features/detail/presentation/hotel_detail_naive_screen.dart';
+import 'features/detail/presentation/hotel_detail_screen.dart';
 
 void main() => runApp(const LuxStayApp());
 
@@ -18,7 +19,7 @@ class LuxStayApp extends StatelessWidget {
 }
 
 /// Deliberately bare. The walking skeleton grows outward from the WebView
-/// bridge (slice 1), not from the search UI.
+/// bridge, not from the search UI.
 class HomeScreen extends StatelessWidget {
   const HomeScreen({super.key});
 
@@ -27,17 +28,34 @@ class HomeScreen extends StatelessWidget {
     return Scaffold(
       appBar: AppBar(title: const Text('LuxStay')),
       body: Center(
-        child: Builder(
-          builder: (context) => FilledButton(
-            onPressed: () => Navigator.of(context).push(
-              MaterialPageRoute<void>(
-                builder: (_) => const HotelDetailWebViewScreen(),
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              const Text(
+                'Two versions of the same CMS screen. Read the bridge timeline '
+                'at the bottom of each.',
+                textAlign: TextAlign.center,
               ),
-            ),
-            child: const Text('View hotel details'),
+              const SizedBox(height: 24),
+              FilledButton(
+                onPressed: () => _open(context, const HotelDetailScreen()),
+                child: const Text('Hotel detail — handshake'),
+              ),
+              const SizedBox(height: 10),
+              OutlinedButton(
+                onPressed: () => _open(context, const HotelDetailNaiveScreen()),
+                child: const Text('Hotel detail — naive injection'),
+              ),
+            ],
           ),
         ),
       ),
     );
   }
+
+  void _open(BuildContext context, Widget screen) => Navigator.of(context)
+      .push(MaterialPageRoute<void>(builder: (_) => screen));
 }

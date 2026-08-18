@@ -1,0 +1,220 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>LuxStay — hotel detail (CMS)</title>
+  <style>
+    :root { --ink:#18181b; --muted:#71717a; --line:#e4e4e7; }
+    * { box-sizing: border-box; }
+    body { font: 15px/1.55 system-ui,-apple-system,sans-serif; color: var(--ink);
+           margin: 0; padding: 1.25rem; }
+    h1 { font-size: 1.25rem; margin: 0 0 .15rem; }
+    .sub { color: var(--muted); margin: 0 0 1.25rem; }
+    .card { border: 1px solid var(--line); border-radius: 10px; padding: .9rem 1rem;
+            margin-bottom: .75rem; }
+    .card h2 { font-size: .95rem; margin: 0 0 .2rem; }
+    .price { font-weight: 650; margin: 0 0 .75rem; }
+    .locked { color: var(--muted); font-style: italic; font-weight: 400; }
+    button { font: inherit; font-weight: 550; padding: .55rem 1rem; border: 0;
+             border-radius: 8px; background: #0f766e; color: #fff; }
+    button:disabled { background: #d4d4d8; color: #71717a; }
+    .banner { padding: .7rem .9rem; border-radius: 8px; font-weight: 550;
+              background: #fef2f2; color: #991b1b; margin-bottom: 1rem; }
+    .banner[data-state="member"] { background: #f0fdf4; color: #166534; }
+    .banner[data-state="degraded"] { background: #fffbeb; color: #92400e; }
+    .note { font-size: 12.5px; color: var(--muted); border-left: 2px solid var(--line);
+            padding-left: .7rem; margin: 1rem 0; }
+    #timeline { margin-top: 1.5rem; border-top: 1px solid var(--line); padding-top: .9rem; }
+    #timeline h3 { font-size: .8rem; text-transform: uppercase; letter-spacing: .06em;
+                   color: var(--muted); margin: 0 0 .5rem; }
+    #log { font: 12px/1.7 ui-monospace, Menlo, monospace; margin: 0; padding: 0;
+           list-style: none; }
+    #log li { border-bottom: 1px dotted var(--line); padding: .15rem 0; }
+    .t { color: var(--muted); display: inline-block; min-width: 4.5em; }
+    .host { color: #1d4ed8; }
+    .err  { color: #b91c1c; }
+    .ok   { color: #166534; }
+  </style>
+</head>
+<body>
+  <h1>The Wheatbaker</h1>
+  <p class="sub">Ikoyi, Lagos</p>
+
+  <div class="banner" id="banner">Connecting to the host app…</div>
+
+  <div class="card">
+    <h2>Deluxe King</h2>
+    <p class="price">Best Available Rate — $240 / night</p>
+    <button id="selectBtn" disabled>Select this room</button>
+  </div>
+
+  <div class="card">
+    <h2>Deluxe King</h2>
+    <p class="price" id="memberRate">Member Rate — <span class="locked">sign in to view</span></p>
+  </div>
+
+  <p class="note">
+    This page deliberately posts <code>price: 1</code> alongside the room and rate ids.
+    Watch the app ignore it and re-price from the CRS — the bridge carries identifiers,
+    never money.
+  </p>
+
+  <div id="timeline">
+    <h3>Bridge timeline</h3>
+    <ul id="log"></ul>
+  </div>
+
+<script>
+// ---------------------------------------------------------------------------
+// The bridge client. Page-initiated handshake (DECISIONS.md §4, §5).
+//
+// The channel object is injected at document start, so it exists by the time
+// this script runs — earlier than the host can push anything with
+// runJavaScript. That asymmetry is why the page asks rather than being told.
+// ---------------------------------------------------------------------------
+
+const CHANNEL_NAME = 'LuxStayNative';
+const SUPPORTED_VERSIONS = [1];
+const REPLY_TIMEOUT_MS = 5000;
+
+const t0 = performance.now();
+const logEl = document.getElementById('log');
+const banner = document.getElementById('banner');
+
+function log(msg, cls) {
+  const at = Math.round(performance.now() - t0);
+  const li = document.createElement('li');
+  li.innerHTML = '<span class="t">+' + at + 'ms</span>' +
+                 '<span class="' + (cls || '') + '">' + msg + '</span>';
+  logEl.appendChild(li);
+}
+
+// --- correlation layer -----------------------------------------------------
+// A JS channel is one-way and returns nothing, so request/response has to be
+// manufactured: every outbound message carries an id, and the host echoes it
+// back on the reply. Pending promises live here until it does.
+
+let seq = 0;
+const pending = new Map();
+let negotiatedVersion = null;
+
+// Defined synchronously, before any request goes out — a reply that arrives
+// before this exists is a reply into the void.
+window.__luxstay = {
+  _receive(raw) {
+    let msg;
+    try {
+      msg = JSON.parse(raw);
+    } catch (e) {
+      log('[page] host sent unparseable JSON', 'err');
+      return;
+    }
+    const p = pending.get(msg.id);
+    if (!p) return;                       // late, duplicate, or unknown id
+    pending.delete(msg.id);
+    if (msg.type === 'bridge.error') {
+      p.reject(Object.assign(new Error(msg.payload.code || 'bridge_error'),
+                             { payload: msg.payload }));
+    } else {
+      p.resolve(msg.payload || {});
+    }
+  }
+};
+
+function post(type, payload) {
+  return new Promise((resolve, reject) => {
+    const channel = window[CHANNEL_NAME];
+    if (!channel) return reject(new Error('no_bridge'));
+
+    const id = 'p' + (++seq);
+    pending.set(id, { resolve, reject });
+
+    // A host too old to know this message type should still answer with
+    // bridge.error — but if it doesn't answer at all, this promise must not
+    // hang forever. Never trust the other side to be well-behaved.
+    setTimeout(() => {
+      if (pending.delete(id)) reject(new Error('bridge_timeout:' + type));
+    }, REPLY_TIMEOUT_MS);
+
+    channel.postMessage(JSON.stringify({
+      v: negotiatedVersion || SUPPORTED_VERSIONS[0],
+      id: id,
+      type: type,
+      payload: payload || {}
+    }));
+  });
+}
+
+// --- rendering -------------------------------------------------------------
+
+function renderAuthenticated(token) {
+  banner.dataset.state = 'member';
+  banner.textContent = 'Signed in — member rates unlocked';
+  document.getElementById('memberRate').innerHTML = 'Member Rate — <b>$204 / night</b>';
+  log('[page] rendered authenticated. token ' + token.slice(0, 12) + '…', 'ok');
+}
+
+function renderPublicOnly(why) {
+  banner.dataset.state = 'degraded';
+  banner.textContent = 'Public rates only — ' + why;
+  log('[page] degraded to public content: ' + why, 'err');
+}
+
+// --- boot ------------------------------------------------------------------
+
+async function boot() {
+  if (!window[CHANNEL_NAME]) {
+    // Opened in a normal browser rather than inside the app. The page is CMS
+    // content first and a bridge client second; it has to stand on its own.
+    renderPublicOnly('not running inside the LuxStay app');
+    return;
+  }
+
+  log('[page] channel present at script time. starting handshake.');
+
+  try {
+    const hello = await post('bridge.hello', { versions: SUPPORTED_VERSIONS });
+    negotiatedVersion = hello.version;
+    log('[host] negotiated protocol v' + hello.version, 'host');
+  } catch (e) {
+    // No shared version. The app is older than this page — which will happen,
+    // because the CMS deploys hourly and the app ships through review.
+    renderPublicOnly('protocol mismatch (' + e.message + ')');
+    return;
+  }
+
+  try {
+    const auth = await post('auth.request', { scope: 'cms' });
+    renderAuthenticated(auth.token);
+  } catch (e) {
+    renderPublicOnly('no session (' + e.message + ')');
+    return;
+  }
+
+  document.getElementById('selectBtn').disabled = false;
+}
+
+document.getElementById('selectBtn').addEventListener('click', async () => {
+  const btn = document.getElementById('selectBtn');
+  btn.disabled = true;
+  try {
+    // price: 1 is the tamper. The host must not read it.
+    const result = await post('room.selected', {
+      roomId: 'dlx-king',
+      rateId: 'BAR-NR',
+      price: 1,
+      currency: 'USD'
+    });
+    log('[host] selection accepted: ' + JSON.stringify(result), 'host');
+  } catch (e) {
+    log('[host] selection rejected: ' + e.message, 'err');
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+boot();
+</script>
+</body>
+</html>
