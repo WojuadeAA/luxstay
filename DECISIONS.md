@@ -117,7 +117,33 @@ That inversion is the whole trick: there is no longer a question of whether Dart
 time, because the page decides when it's time. Token *refresh* gets a natural home too — the
 page takes a 401, asks again, and gets a fresh session without any special machinery.
 
-**What broke.** _(To be filled in after building the naive version first — that's the point.)_
+**What broke.** I built the push version first, on purpose, to watch it fail. On an emulator
+the token landed at **+43ms**. The page's own script had run at +0ms, rendered anonymous, and
+already fired its personalised request.
+
+Forty-three milliseconds is a small number, and for a while I thought that was the finding.
+It isn't. The duration is the least interesting part, because the *ordering* is guaranteed —
+`onPageFinished` fires by definition after the document is parsed and inline scripts have run.
+There is no device fast enough to win that. It isn't a race I might lose; it's one I cannot
+win. A one-millisecond gap would be exactly as broken.
+
+Which is what makes the fix architectural rather than a matter of tuning. "Just inject
+earlier" isn't available: `webview_flutter` exposes no document-start user script. That turned
+the switch criterion in §2 from something I'd read into something I'd measured.
+
+The handshake version renders authenticated at **+5ms**, and the number that matters is that
+it lands before first meaningful paint rather than after it. Eight times faster is the boring
+framing. Never rendering unauthenticated at all is the real one.
+
+One thing I got wrong in my own head, and had to be corrected on: the token still travels back
+via `runJavaScript`. The JS channel is one-way, page to app — it's how the page *asks*. The
+reply uses exactly the same mechanism the naive version used. What changed is not the
+transport, it's the **trigger**: the page now tells me when it's ready instead of me guessing.
+Easy to describe wrong, and describing it wrong while the code says otherwise is the worst
+possible outcome in a screen-share.
+
+The naive screen is still in the repo as a second route rather than deleted. The two timelines
+side by side are the demo.
 
 ---
 
@@ -130,9 +156,22 @@ One JS channel, with messages discriminated by a `type` field, wrapped in an env
 ```
 
 A `Map<id, resolve>` on the JS side turns that one-way pipe into async request/response. A
-`bridge.hello` exchange negotiates which versions each side understands. Unknown types are
-logged and ignored — never thrown. On the Dart side, everything is parsed into sealed
-`freezed` classes right at the boundary.
+`bridge.hello` exchange negotiates which versions each side understands.
+
+Two things changed once I built it, and both are worth recording because the plan was wrong.
+
+I had written that unknown types would be *logged and ignored*. Ignoring turns out to be the
+bug. The page is holding a pending promise against that id, so silence isn't safe, it's a
+hang. Unknown types now get a `bridge.error` with `unsupported_type` — the handler never runs,
+but the page always gets an answer. The page also puts a five-second timeout on every request,
+because I shouldn't ask it to trust the native side to be well-behaved either.
+
+I had also planned to parse into sealed `freezed` classes. I hand-wrote `BridgeEnvelope`
+instead. A generated `fromJson` throws on unexpected shapes in ways I don't control, and this
+is the one place in the app where "never throws" is the actual requirement — a third-party
+script posting garbage must not be able to take the app down. So `tryParse` returns `null` for
+anything malformed and there are fifteen hostile-input cases pinning that down. Codegen is a
+fine default; a trust boundary is where you stop taking defaults.
 
 The obvious alternative is a channel per message type, which is tidier until you notice that
 every new message type then requires a native registration, and a native registration means
@@ -143,6 +182,11 @@ at all: the CMS page and the native app ship on completely different clocks. The
 hourly. The app goes through review and then sits on people's phones for months. At any given
 moment, an old app is talking to a new page. The protocol has to be versioned, and both sides
 have to degrade gracefully, because there is no moment when everyone is on the same version.
+
+**What broke.** `on()` refused registrations for `bridge.error` but allowed `bridge.hello`.
+Since hello is intercepted before handler lookup, registering a hello handler stored something
+that could never fire, and nothing anywhere said so. A partial guard is worse than no guard —
+no guard at least fails consistently. All three protocol-owned types are reserved now.
 
 ---
 
@@ -335,3 +379,25 @@ is a judgment call, and framing it as one is a stronger position than shipping a
 That shapes CI too: `analyze`, `test` and coverage run on every push, which is fast and free.
 The `integration_test` emulator job runs nightly or on demand, off the critical path, so the
 PR loop stays under two minutes.
+
+A note on vocabulary, because it's a real distinction and I got it wrong out loud once:
+`FakeTransport` is a **fake**, not a mock. It's a working in-memory implementation with a
+`StreamController` and a list of what got sent — not something configured with expectations
+and asserted on afterwards. Calling it a mock invites "so what did you assert on the mock?",
+which is a question about a thing I didn't build.
+
+**What broke, and it's the interesting one.** `FakeTransport.send` never failed. So every send
+path in the protocol was tested against a transport that always succeeds — and `runJavaScript`
+genuinely throws in production, when the page has navigated away or the controller has been
+disposed. Because the stream subscription discards the future `_onRaw` returns, that surfaced
+as an *unhandled* async error: the bridge kept running and the failure simply vanished.
+
+Forty-four passing tests didn't catch it. I found it by explaining my own code out loud and
+noticing the sentence didn't hold. The fix funnels every send through one guarded exit, which
+is also the obvious place to hang telemetry later. The fake grew a `failSends` flag, and I
+checked the new tests actually fail without the fix — a test that passes either way is worse
+than no test.
+
+The general lesson is the honest limit of a fake: **it only fails in the ways you thought to
+make it fail.** A seam buys you fast, deterministic tests. It does not buy you imagination
+about how the real thing breaks.
