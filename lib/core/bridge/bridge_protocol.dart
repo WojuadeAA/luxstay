@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart';
+
 import 'bridge_envelope.dart';
 import 'bridge_transport.dart';
 
@@ -77,13 +79,18 @@ class BridgeProtocol {
   /// exchanged. Null before the handshake, or if there was no overlap.
   int? get negotiatedVersion => _negotiatedVersion;
 
+  /// Types the protocol owns. [helloType] is intercepted before handler lookup,
+  /// so registering one would be a silent no-op — worse than an error, because
+  /// nothing tells you it never fired. [replyType] and [errorType] are outbound
+  /// only. Reserve all three or none; a partial guard is the confusing case.
+  static const Set<String> reservedTypes = {helloType, replyType, errorType};
+
   /// Register a handler for an inbound message [type].
   void on(String type, BridgeHandler handler) {
-    if (errorType == type) {
+    if (reservedTypes.contains(type)) {
       throw ArgumentError.value(type, 'type', 'reserved by the protocol');
-    } else {
-      _handlers[type] = handler;
     }
+    _handlers[type] = handler;
   }
 
   // ---------------------------------------------------------------------------
@@ -167,8 +174,26 @@ class BridgeProtocol {
 
   Future<void> _replyHandlerFailed(BridgeEnvelope message) => _error(message, {'code': 'handler_failed'});
 
-  Future<void> _send(String type, String id, Map<String, Object?> payload) =>
-      _transport.send(BridgeEnvelope(v: _outgoingVersion, id: id, type: type, payload: payload).toJson());
+  /// The single exit. Sends must never throw.
+  ///
+  /// `runJavaScript` genuinely fails in production — the page navigated away,
+  /// the controller was disposed — and [_onRaw]'s future is discarded by the
+  /// stream subscription, so anything escaping here becomes an *unhandled* async
+  /// error rather than something anyone sees. A failed send is also
+  /// unrecoverable: there is no page left to tell.
+  ///
+  /// This is the seam telemetry would hang off. The rate of send failures,
+  /// `unsupported_type` and `version_unsupported` is how you'd observe version
+  /// skew across a fleet that updates months behind the CMS.
+  Future<void> _send(String type, String id, Map<String, Object?> payload) async {
+    try {
+      await _transport.send(
+        BridgeEnvelope(v: _outgoingVersion, id: id, type: type, payload: payload).toJson(),
+      );
+    } catch (error) {
+      debugPrint('[bridge] send failed ($type id=$id): $error');
+    }
+  }
 
   /// The negotiated version once agreed; before that, the best we can offer.
   int get _outgoingVersion => _negotiatedVersion ?? supportedVersions.reduce((a, b) => a > b ? a : b);

@@ -9,11 +9,18 @@ class FakeTransport implements BridgeTransport {
   final _incoming = StreamController<String>();
   final List<String> sentRaw = [];
 
+  /// Simulates the WebView refusing a send — the page navigated away, or the
+  /// controller was disposed. `runJavaScript` really does throw in both cases.
+  bool failSends = false;
+
   @override
   Stream<String> get messages => _incoming.stream;
 
   @override
-  Future<void> send(String rawJson) async => sentRaw.add(rawJson);
+  Future<void> send(String rawJson) async {
+    if (failSends) throw StateError('webview gone');
+    sentRaw.add(rawJson);
+  }
 
   @override
   Future<void> dispose() async => _incoming.close();

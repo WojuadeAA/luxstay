@@ -196,4 +196,58 @@ void main() {
       );
     });
   });
+
+  group('reserved types', () {
+    // bridge.hello is intercepted before handler lookup, so registering one
+    // would never fire and nothing would tell you. Reserve all three or none —
+    // a partial guard is the confusing case.
+    for (final type in BridgeProtocol.reservedTypes) {
+      test('on() refuses $type', () {
+        expect(
+          () => protocol.on(type, (_) => null),
+          throwsA(isA<ArgumentError>()),
+        );
+      });
+    }
+
+    test('a normal type still registers', () {
+      expect(() => protocol.on('room.selected', (_) => null), returnsNormally);
+    });
+  });
+
+  group('send failures', () {
+    // runJavaScript throws for real when the page has navigated away or the
+    // controller is disposed. _onRaw's future is discarded by the subscription,
+    // so anything escaping becomes an unhandled async error — invisible, which
+    // is worse than loud.
+    test('never escape the dispatcher', () async {
+      var handlerRan = false;
+      protocol.on('ok', (_) {
+        handlerRan = true;
+        return {'fine': true};
+      });
+
+      transport.failSends = true;
+      transport.emitEnvelope(id: 'req-8', type: 'ok');
+      await pumpEventQueue();
+
+      expect(handlerRan, isTrue);
+      expect(transport.sentRaw, isEmpty);
+    });
+
+    test('do not deafen the bridge', () async {
+      protocol.on('ok', (_) => {'fine': true});
+
+      transport.failSends = true;
+      transport.emitEnvelope(id: 'req-9', type: 'ok');
+      await pumpEventQueue();
+
+      transport.failSends = false;
+      transport.emitEnvelope(id: 'req-10', type: 'ok');
+      await pumpEventQueue();
+
+      expect(transport.lastSent['id'], 'req-10');
+      expect(transport.lastSent['type'], BridgeProtocol.replyType);
+    });
+  });
 }

@@ -40,10 +40,7 @@ class _HotelDetailScreenState extends State<HotelDetailScreen> {
   /// Placeholder for the CRS lookup. Slice 2 replaces this with
   /// `CrsRepository.searchOffers` — the point here is only that the price comes
   /// from *our* side, never from the message.
-  static const Map<String, int> _nightlyRateUsd = {
-    'dlx-king|BAR-NR': 240,
-    'dlx-king|MEMBER': 204,
-  };
+  static const Map<String, int> _nightlyRateUsd = {'dlx-king|BAR-NR': 240, 'dlx-king|MEMBER': 204};
 
   @override
   void initState() {
@@ -91,9 +88,7 @@ class _HotelDetailScreenState extends State<HotelDetailScreen> {
   Future<void> _start() async {
     // Order matters: the channel has to exist before the page's scripts run.
     await _transport.attach();
-    await _controller.loadRequest(
-      Uri.parse('$kCmsBaseUrl/hotel.html?propertyId=${widget.propertyId}'),
-    );
+    await _controller.loadRequest(Uri.parse('$kCmsBaseUrl/hotel.html?propertyId=${widget.propertyId}'));
   }
 
   @override
@@ -106,9 +101,7 @@ class _HotelDetailScreenState extends State<HotelDetailScreen> {
   @override
   Widget build(BuildContext context) {
     final selection = _selection;
-    final rate = selection == null
-        ? null
-        : _nightlyRateUsd['${selection.roomId}|${selection.rateId}'];
+    final rate = selection == null ? null : _nightlyRateUsd['${selection.roomId}|${selection.rateId}'];
 
     return Scaffold(
       appBar: AppBar(title: const Text('Hotel detail (bridged)')),
